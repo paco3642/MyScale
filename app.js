@@ -18,10 +18,10 @@ let profiles = store.get("profiles", []);
 let activeId = store.get("active", null);
 let weights  = store.get("weights", []);    // [{id, pid, t, kg, src}]
 let scaleUnit = store.get("scaleUnit", "kg");                       // unité affichée par la balance
-let unitCmd   = store.get("unitCmd", {uuid: "", kg: "", lb: ""});   // commandes Bluetooth kg / lb (si connues)
+let scaleMac  = store.get("scaleMac", "");                          // adresse Bluetooth de la BW-SC3 (exigée par ses commandes)
 
 // État de la balance
-let device = null, chars = [], current = null, stable = false, lastFrame = null;
+let device = null, chars = [], current = null, stable = false, lastFrame = null, nativeSeen = false;
 let session = {recordedId: null}, stableTimer = null;
 let manualDisconnect = false;
 
@@ -114,7 +114,7 @@ function showWeight(){
   if (current === null) {
     $("weight").textContent = "--";
     $("weightSub").textContent = !connected ? "Connecte la balance puis monte dessus"
-      : decoder ? "Monte sur la balance" : "Balance connectée — calibrage à faire ci-dessous";
+      : decoder || nativeSeen || isBW() ? "Monte sur la balance" : "Balance connectée — calibrage à faire ci-dessous";
   } else {
     $("weight").textContent = fmtW(current);
     $("weightSub").textContent = current < 2 ? "Monte sur la balance" : stable ? "Poids stabilisé" : "Reste immobile…";
@@ -123,7 +123,7 @@ function showWeight(){
   b.hidden = current === null || current < 2;
   b.textContent = stable ? "✓ Stable" : "Mesure en cours…";
   b.classList.toggle("ok", stable);
-  $("calibCard").hidden = !(connected && !decoder && lastFrame);
+  $("calibCard").hidden = !(connected && !decoder && !nativeSeen && lastFrame);
 }
 
 function renderHome(){
@@ -226,6 +226,8 @@ function renderPending(){
   $("pendingCard").innerHTML = `<div class="card-head"><h2>${icon("check")} Pesée enregistrée</h2><button class="del" id="pendClose" aria-label="Fermer">${icon("x")}</button></div>`
     + `<div class="row" style="margin:0;gap:12px">${avatar(p, "lg")}<div><div class="big">${fmtW(w.kg, p)} ${unitOf(p)}</div>`
     + `<div class="hint" style="margin:0">${esc(p.name)}${b ? ` · IMC ${nf(b, 1)} <span class="status st-${c.st}">${c.lbl}</span>` : ""}</div></div></div>`
+    + (w.fat || w.water || w.muscle ? `<div class="minis">${[[w.fat, "% masse grasse", 1], [w.water, "% eau", 1], [w.muscle, "% muscles", 1], [w.bone, "kg d'os", 1], [w.bmr, "kcal métab. de base", 0]]
+        .filter(x => x[0]).map(x => `<div><b>${nf(x[0], x[2])}</b><span>${x[1]}</span></div>`).join("")}</div>` : "")
     + (profiles.length > 1 ? `<p class="hint">Ce n'est pas ${esc(p.name)} ? Attribuer à :</p><div class="chips">${profiles.filter(x => x.id !== p.id)
         .map(x => `<button class="chip" data-assign="${x.id}">${avatar(x)}${esc(x.name)}</button>`).join("")}</div>` : "")
     + `<div class="actions"><button class="btn ghost" id="pendUndo">Annuler cette pesée</button></div>`;
@@ -238,18 +240,19 @@ function syncNutri(w){
   store.set("profile", n, "balance.");
 }
 
-// Détection de stabilité : poids identique (± 50 g) pendant 1,5 s, ou indicateur de la balance
-let lastChangeT = 0;
-function onWeight(kg){
+// Détection de stabilité : indicateur « poids verrouillé » de la balance,
+// sinon poids identique (± 50 g) pendant 1,5 s
+let lastChangeT = 0, locked = false;
+function onWeight(kg, lock = false){
   const now = Date.now();
   if (current === null || Math.abs(kg - current) >= 0.05) lastChangeT = now;
-  current = kg;
+  current = kg; locked = lock;
   if (kg < 2) {                       // personne descendue : nouvelle session
     stable = false; session = {recordedId: null};
     clearTimeout(stableTimer); showWeight(); return;
   }
   const check = () => {
-    stable = current >= 5 && Date.now() - lastChangeT >= 1400;
+    stable = current >= 5 && (locked || Date.now() - lastChangeT >= 1400);
     if (stable) recordStable(current);
     showWeight();
   };
@@ -481,24 +484,78 @@ function addLabel(val){
   renderDecoder(); showWeight();
 }
 
-// Bouton kg / lb : unité de la balance + affichage du profil actif (+ commande à la balance si connue)
+// =====================================================================
+// Protocole BW-SC3 (« ScaleV2 » dans l'application BewellConnect)
+// Service FFE0 : notifications sur FFE1, commandes écrites sur FFE3.
+// Octet 0 : 08 = balance → appli, 09 = appli → balance ; octet 1 = longueur ; octet 3 = type.
+//   08 07 07 B0 LL PP PP  pesée : poids = ⌈PPPP / 20⌉ × 0,1 kg (toujours en kg), LL = 00 quand verrouillé
+//   08 11 07 B1 …         pesée avec composition corporelle (en 2 trames, à acquitter par 09 05 07 B1 nn)
+// L'unité de l'écran est le dernier octet de « choisir le profil » (1 = kg, 2 = lb). L'appli d'origine
+// envoie à chaque connexion : supprimer le profil 1 → l'enregistrer → le choisir avec l'unité.
+// =====================================================================
+const isBW = () => /^BW-SC/i.test(device?.name || store.get("deviceName", ""));
+const u16 = (b, i) => b[i] * 256 + b[i + 1];
+function nativeFrame(b){
+  if (b.length >= 7 && b[0] === 0x08 && b[2] === 0x07 && b[3] === 0xB0)
+    return {kg: Math.ceil(u16(b, 5) / 20) / 10, lock: b[4] === 0};
+  if (b.length >= 17 && b[0] === 0x08 && b[2] === 0x07 && b[3] === 0xB1 && b[5] === 1)
+    return {kg: Math.ceil(u16(b, 11) / 20) / 10, lock: true, part: 1,
+            fat: u16(b, 13) / 10, water: u16(b, 15) / 10};
+  if (b.length >= 12 && b[0] === 0x08 && b[2] === 0x07 && b[3] === 0xB1 && b[5] === 2)
+    return {part: 2, muscle: u16(b, 7) / 10, bone: b[9] / 10, bmr: u16(b, 10)};
+  return null;
+}
+function macBytes(){
+  const m = (scaleMac || "").toUpperCase().match(/[0-9A-F]{2}/g);
+  return m && m.length === 6 ? m.map(h => parseInt(h, 16)).reverse() : null;   // octets dans l'ordre inverse
+}
+function profileBytes(){
+  const p = active();
+  const h = Math.round(num(p.height) || 170), a = ageOf(p) || 30;
+  return [1, Math.min(255, h), Math.min(99, Math.max(10, a)), p.sex === "m" ? 0 : 1];   // n° de profil, taille, âge, sexe
+}
+let ackWait = null;
+function waitAck(type, ms = 2000){
+  return new Promise(res => { const t = setTimeout(() => { ackWait = null; res(null); }, ms); ackWait = {type, res: v => { clearTimeout(t); ackWait = null; res(v); }}; });
+}
+const ffe3 = () => chars.find(x => shortUuid(x.c.uuid) === "ffe3")?.c.uuid;
+async function sendUnitToScale(u){
+  const mac = macBytes(), w = ffe3();
+  if (!device?.gatt?.connected || !w) return "off";
+  if (!mac) return "nomac";
+  const [id, h, a, g] = profileBytes();
+  const cmd = arr => toHex(arr);
+  await writeCmd(w, cmd([0x09, 0x0B, 0x07, 0xA1, ...mac, id]));            // supprimer le profil 1
+  await waitAck(0xA1);
+  await writeCmd(w, cmd([0x09, 0x0E, 0x07, 0xA0, ...mac, id, h, a, g]));   // l'enregistrer
+  await waitAck(0xA0);
+  await writeCmd(w, cmd([0x09, 0x0F, 0x07, 0xA5, ...mac, id, h, a, g, u === "lb" ? 2 : 1]));  // le choisir + unité
+  const st = await waitAck(0xA5);
+  return st === 1 ? "ok" : st == null ? "noack" : "refused";
+}
+function unitResultMsg(r, u){
+  return r === "ok" ? `Balance réglée en ${u} ✓`
+    : r === "nomac" ? `L'appli affiche en ${u}. Pour changer aussi l'écran de la balance, saisis son adresse Bluetooth dans Réglages.`
+    : r === "off" ? `L'appli affiche en ${u}. La balance passera en ${u} à la prochaine connexion.`
+    : r === "refused" ? "La balance a refusé la commande : vérifie son adresse Bluetooth dans Réglages."
+    : `Commande ${u} envoyée (pas de réponse de la balance : regarde son écran).`;
+}
+
+// Bouton kg / lb : affichage de l'appli et du profil actif + écran de la balance
 async function setScaleUnit(u, send = true){
   scaleUnit = u; store.set("scaleUnit", u);
   const p = active(); p.unit = u; saveAll();
   renderTop(); renderHome(); showWeight();
   if ($("tab-chart").classList.contains("on")) renderChart();
-  if (!send) return;
-  const cmd = (unitCmd[u] || "").trim();
-  if (cmd && device?.gatt?.connected) { await writeCmd(unitCmd.uuid || $("ucChar").value, cmd); toast(`Commande « ${u} » envoyée à la balance`); }
-  else if (cmd) toast(`Unité ${u} choisie. Connecte la balance pour lui envoyer la commande.`);
-  else toast(`L'appli lit et affiche maintenant en ${u}. La commande pour changer l'écran de la balance n'est pas encore connue.`);
+  if (send) toast(unitResultMsg(await sendUnitToScale(u), u));
 }
 function renderDecoder(){
-  $("decoderState").innerHTML = decoder ? `<span class="ok">Décodage actif :</span> ${esc(describe(decoder))} (caractéristique ${esc(shortUuid(decoder.charUuid))})`
+  $("decoderState").innerHTML = nativeSeen || (!decoder && isBW()) ? `<span class="ok">Protocole BW-SC3 reconnu :</span> le poids est lu directement, aucun calibrage nécessaire.`
+    : decoder ? `<span class="ok">Décodage actif :</span> ${esc(describe(decoder))} (caractéristique ${esc(shortUuid(decoder.charUuid))})`
     : `<span class="bad">Décodage pas encore réglé.</span>`;
   $("calibState").textContent = labels.length ? `${labels.length} poids associé(s). ${decoder ? "Décodage actif." : ""}` : "";
-  $("unitDetect").innerHTML = decoder?.unitFlag ? `<span class="ok">Unité lue dans les trames</span> (octet ${decoder.unitFlag.index}) : le bouton kg/lb se met à jour tout seul.`
-    : decoder?.mode === "disp" ? "La balance envoie la valeur affichée : le bouton kg/lb doit correspondre à son écran." : "";
+  $("unitDetect").innerHTML = macBytes() ? `<span class="ok">Adresse enregistrée.</span> Unité actuelle : <b>${scaleUnit}</b>.`
+    : `<span class="bad">Adresse pas encore saisie</span> : le bouton kg/lb ne change que l'affichage de l'appli.`;
   $("labels").innerHTML = labels.map((l, i) => `<li><span class="t"><b>${nf(l.val, 1)} ${l.unit}</b> <span class="mono">${esc(l.hex)}</span></span>`
     + `<button class="del" data-dellabel="${i}">${icon("x")}</button></li>`).join("");
   const cands = findCandidates(), lf = lastFrame;
@@ -559,13 +616,33 @@ function onFrame(uuid, b){
   lastFrame = {uuid, bytes: b};
   const hex = toHex(b), a = asciiOf(b);
   log(`[${shortUuid(uuid)}] ${hex}${a ? `  "${a}"` : ""}`, uuid + hex);
+  $("btnLabel").disabled = false;
+  // Réponse à une commande (supprimer / enregistrer / choisir le profil)
+  if (ackWait && b.length >= 5 && b[0] === 0x08 && b[3] === ackWait.type) { ackWait.res(b[4]); return; }
+  // Protocole connu de la BW-SC3 : pas besoin de calibrage
+  const n = nativeFrame(b);
+  if (n) {
+    nativeSeen = true;
+    if (n.part) { const w = ffe3(); if (w) writeCmd(w, toHex([0x09, 0x05, 0x07, 0xB1, n.part])); }   // accusé de réception
+    if (n.kg != null && n.kg < 300) onWeight(n.kg, n.lock); else showWeight();
+    if (n.part) addComposition(n);
+    if ($("setup").open) renderDecoder();
+    return;
+  }
   const fu = decoder ? frameUnit(b) : null;
   if (fu && fu !== scaleUnit) setScaleUnit(fu, false);    // la balance indique elle-même son unité
   const kg = decode(uuid, b);
   if (kg !== null && Number.isFinite(kg) && kg >= 0 && kg < 300) onWeight(kg);
   else showWeight();
-  $("btnLabel").disabled = false;
   if ($("setup").open) renderDecoder();
+}
+// Composition corporelle (si la balance la mesure) ajoutée à la pesée en cours
+function addComposition(n){
+  const w = weights.find(x => x.id === session.recordedId); if (!w) return;
+  const keys = n.part === 1 ? ["fat", "water"] : ["muscle", "bone", "bmr"];
+  let changed = false;
+  for (const k of keys) if (n[k] > 0) { w[k] = n[k]; changed = true; }
+  if (changed) { saveAll(); renderPending(); }
 }
 async function connectGatt(){
   setStatus("Connexion…", "busy");
@@ -591,6 +668,11 @@ async function connectGatt(){
     setStatus(device.name || "Connectée", "on");
     const init = store.get("initCmd", null);
     if (init) await writeCmd(init.uuid, init.hex);
+    // Comme l'appli d'origine : profil + unité envoyés à chaque connexion
+    if (ffe3() && macBytes()) {
+      const r = await sendUnitToScale(scaleUnit);
+      log(r === "ok" ? `Balance réglée en ${scaleUnit}` : `Réglage de l'unité : ${r === "refused" ? "refusé (adresse incorrecte ?)" : "pas de réponse"}`);
+    }
   } catch (e) { log("Erreur de connexion : " + e.message); setStatus("Connecter"); }
   showWeight();
 }
@@ -610,8 +692,6 @@ function renderChars(){
   const w = chars.filter(({c}) => c.properties.write || c.properties.writeWithoutResponse);
   $("writeChar").innerHTML = w.map(({c}) => `<option value="${c.uuid}">${esc(shortUuid(c.uuid))}</option>`).join("") || `<option value="">Aucune caractéristique inscriptible</option>`;
   $("btnWrite").disabled = !w.length;
-  $("ucChar").innerHTML = $("writeChar").innerHTML;
-  if (unitCmd.uuid) $("ucChar").value = unitCmd.uuid;
   const init = store.get("initCmd", null);
   if (init) { $("writeChar").value = init.uuid; $("writeHex").value = init.hex; $("sendOnConnect").checked = true; }
 }
@@ -715,7 +795,7 @@ $("btnDelProfile").onclick = () => {
   editingId = activeId; saveAll(); renderTop(); renderProfiles();
 };
 
-const BACKUP_KEYS = ["profiles", "active", "weights", "decoder", "labels", "initCmd", "extraUuid", "scaleUnit", "unitCmd"];
+const BACKUP_KEYS = ["profiles", "active", "weights", "decoder", "labels", "initCmd", "extraUuid", "scaleUnit", "scaleMac"];
 $("btnBackup").onclick = () => {
   const data = {app: "myscale", version: 1, date: new Date().toISOString()};
   for (const k of BACKUP_KEYS) data[k] = store.get(k, null);
@@ -741,18 +821,23 @@ $("candidates").onclick = e => {
   applyDecoder($("candidates")._cands[+i]); renderDecoder(); showWeight();
 };
 $("unitSeg").onclick = e => { const u = e.target.dataset.u; if (u) setScaleUnit(u); };
-const saveUnitCmd = () => { unitCmd = {uuid: $("ucChar").value, kg: $("ucKg").value.trim(), lb: $("ucLb").value.trim()}; store.set("unitCmd", unitCmd); };
-$("ucKg").value = unitCmd.kg || ""; $("ucLb").value = unitCmd.lb || "";
-["ucChar", "ucKg", "ucLb"].forEach(id => $(id).onchange = saveUnitCmd);
+$("scaleMac").value = scaleMac;
+$("scaleMac").onchange = () => {
+  const v = $("scaleMac").value.trim().toUpperCase();
+  const m = v.match(/[0-9A-F]{2}/g);
+  scaleMac = m && m.length === 6 && /^[0-9A-F:\-\s]+$/.test(v) ? m.join(":") : "";
+  $("scaleMac").value = scaleMac || v;
+  store.set("scaleMac", scaleMac);
+  renderDecoder();
+  if (v && !scaleMac) toast("Adresse non reconnue : il faut 6 paires de caractères (0-9, A-F) séparées par « : ».");
+};
 const testUnit = u => {
-  saveUnitCmd();
-  if (!device?.gatt?.connected) return toast("Allume et connecte la balance d'abord.");
-  if (!unitCmd[u]) return toast("Saisis d'abord la commande en hexadécimal.");
-  writeCmd(unitCmd.uuid, unitCmd[u]).then(() => toast(`Commande envoyée : regarde si la balance affiche ${u}`));
+  if (!macBytes()) return toast("Saisis d'abord l'adresse Bluetooth de la balance.");
+  if (!device?.gatt?.connected) return toast("Monte sur la balance pour l'allumer, puis appuie sur Connecter.");
+  setScaleUnit(u);
 };
 $("ucTestKg").onclick = () => testUnit("kg");
 $("ucTestLb").onclick = () => testUnit("lb");
-$("unitSetup").ontoggle = () => { if ($("unitSetup").open) renderDecoder(); };
 $("btnResetDecoder").onclick = () => {
   if (!confirm("Oublier le décodage et les poids associés ?")) return;
   decoder = null; labels = []; store.set("decoder", null); store.set("labels", []); current = null; renderDecoder(); showWeight();
