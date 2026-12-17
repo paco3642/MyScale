@@ -35,7 +35,9 @@
   <div class="hero">
     <div class="hero-top">
       <span id="stableBadge" class="badge" hidden></span>
-      <span class="badge" id="unitBadge"></span>
+      <div class="seg small unitseg" id="unitSeg" role="radiogroup" aria-label="Unité de la balance">
+        <button data-u="kg">kg</button><button data-u="lb">lb</button>
+      </div>
     </div>
     <div class="hero-weight"><span id="weight">--</span><small id="weightUnit">kg</small></div>
     <div id="weightSub" class="hero-sub">Connecte la balance puis monte dessus</div>
@@ -44,7 +46,8 @@
   <div id="calibCard" class="card calib" hidden>
     <h2>Calibrage nécessaire</h2>
     <p class="hint">La balance envoie des données, mais l'appli ne sait pas encore où se trouve le poids. Monte sur la balance, attends que les chiffres se figent, puis indique le poids affiché.</p>
-    <div class="row form"><input id="calibWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché (kg)"><button id="btnCalib" class="btn">Associer</button></div>
+    <div class="row form"><input id="calibWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché"><button id="btnCalib" class="btn">Associer</button></div>
+    <p class="hint">Saisis le nombre exactement comme l'écran l'affiche, dans l'unité de la balance (<b class="unitName">kg</b>, voir le bouton kg/lb en haut).</p>
     <p class="hint" id="calibState"></p>
   </div>
 
@@ -171,15 +174,30 @@
   <details class="card" id="setup">
     <summary>Balance : réglage du décodage</summary>
     <p id="decoderState" class="hint"></p>
-    <p class="hint">Monte sur la balance, attends que les chiffres se figent, saisis le poids affiché en kg, puis associe-le. Recommence avec un poids différent (par exemple en tenant un sac, ou une autre personne).</p>
+    <p class="hint">Monte sur la balance, attends que les chiffres se figent, saisis le poids affiché (unité de la balance : <b class="unitName">kg</b>), puis associe-le. Recommence avec un poids différent (par exemple en tenant un sac, ou une autre personne).</p>
     <div class="row form">
-      <input id="knownWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché (kg)">
+      <input id="knownWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché">
       <button id="btnLabel" class="btn" disabled>Associer</button>
     </div>
     <ul id="labels" class="list"></ul>
     <h3>Interprétations possibles</h3>
     <ul id="candidates" class="list"></ul>
     <div class="actions"><button id="btnResetDecoder" class="btn ghost">Réinitialiser le décodage</button></div>
+  </details>
+
+  <details class="card" id="unitSetup">
+    <summary>Balance : commandes d'unité (kg / lb)</summary>
+    <p class="hint">Le bouton kg/lb change toujours l'affichage de l'appli et la façon de lire le poids. Pour que l'<b>écran de la balance</b> change aussi, l'appli doit lui envoyer la commande Bluetooth de l'application d'origine. Elle n'est pas publiée : si tu la trouves, saisis-la ici.</p>
+    <p class="hint" id="unitDetect"></p>
+    <div class="form">
+      <label for="ucChar">Caractéristique d'écriture</label>
+      <select id="ucChar"></select>
+      <label for="ucKg">Commande « passer en kg » (hexadécimal)</label>
+      <div class="row" style="margin:0"><input id="ucKg" placeholder="inconnue"><button id="ucTestKg" class="btn mini ghost">Tester</button></div>
+      <label for="ucLb">Commande « passer en lb » (hexadécimal)</label>
+      <div class="row" style="margin:0"><input id="ucLb" placeholder="inconnue"><button id="ucTestLb" class="btn mini ghost">Tester</button></div>
+    </div>
+    <p class="hint">« Tester » envoie la commande si la balance est allumée et connectée : regarde si son écran change d'unité.</p>
   </details>
 
   <details class="card">
