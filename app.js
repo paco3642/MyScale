@@ -17,6 +17,8 @@ const store = {
 let profiles = store.get("profiles", []);
 let activeId = store.get("active", null);
 let weights  = store.get("weights", []);    // [{id, pid, t, kg, src}]
+let scaleUnit = store.get("scaleUnit", "kg");                       // unité affichée par la balance
+let unitCmd   = store.get("unitCmd", {uuid: "", kg: "", lb: ""});   // commandes Bluetooth kg / lb (si connues)
 
 // État de la balance
 let device = null, chars = [], current = null, stable = false, lastFrame = null;
@@ -102,8 +104,10 @@ function renderTop(){
   const p = active();
   $("topAvatar").outerHTML = `<span class="avatar" id="topAvatar" style="background:${p.color}">${esc(initials(p.name))}</span>`;
   $("topName").textContent = p.name;
-  $("unitBadge").textContent = p.name;
   $("weightUnit").textContent = unitOf();
+  $("unitSeg").querySelectorAll("button").forEach(b => { b.classList.toggle("on", b.dataset.u === scaleUnit); b.setAttribute("aria-checked", b.dataset.u === scaleUnit); });
+  document.querySelectorAll(".unitName").forEach(e => e.textContent = scaleUnit);
+  $("calibWeight").placeholder = $("knownWeight").placeholder = `Poids affiché (${scaleUnit})`;
 }
 function showWeight(){
   const connected = !!device?.gatt?.connected;
@@ -134,6 +138,7 @@ function renderHome(){
   // Jauge IMC
   $("bmiStatus").className = cls ? `status st-${cls.st}` : "status";
   $("bmiStatus").textContent = cls ? cls.lbl : "";
+  $("bmiStatus").hidden = !cls;
   const min = 15, max = 40, pos = v => (Math.min(max, Math.max(min, v)) - min) / (max - min) * 100;
   const zones = [[15, 17, "critical"], [17, 18.5, "warning"], [18.5, 25, "good"], [25, 30, "warning"], [30, 40, "critical"]];
   $("bmiGauge").innerHTML = `<div class="gauge"><div class="zones">${zones.map(z => `<div style="width:${(z[1] - z[0]) / (max - min) * 100}%;background:var(--${z[2]});opacity:.85"></div>`).join("")}</div>`
@@ -377,7 +382,10 @@ function fillForm(p){
 const KNOWN_SERVICES = [0x181d, 0x181b, 0x180a, 0x180f, 0x1800, 0x1801, 0xffe0, 0xfff0, 0xffb0, 0xffc0, 0xffd0, 0xff00, 0xffa0,
   0xfee7, 0xae00, 0x1910, 0xfe59, 0x78b2, "6e400001-b5a3-f393-e0a9-e50e24dcca9e"];
 let decoder = store.get("decoder", null);
-let labels = store.get("labels", []);
+let labels = store.get("labels", []).map(l => l.val == null ? {uuid: l.uuid, hex: l.hex, val: l.kg, unit: "kg"} : l);
+// Deux interprétations comparées sans tenir compte de l'indicateur d'unité détecté
+const sameDec = (a, b) => !!a && !!b && JSON.stringify({...a, unitFlag: 0, mode: a.mode || "kg"}) === JSON.stringify({...b, unitFlag: 0, mode: b.mode || "kg"});
+const toKgFrom = (v, unit) => unit === "lb" ? v / LB : v;
 
 function readInt(b, off, len, le, signed){
   let v = 0;
@@ -402,55 +410,103 @@ function decode(uuid, b){
     const raw = b[1] | (b[2] << 8);
     return (b[0] & 1) ? raw * 0.01 / LB : raw * 0.005;
   }
-  return decodeWith(decoder, uuid, b);
+  const v = decodeWith(decoder, uuid, b);
+  if (v === null) return null;
+  if ((decoder.mode || "kg") === "kg") return v;          // la balance envoie toujours des kg
+  return toKgFrom(v, frameUnit(b) || scaleUnit);           // la balance envoie la valeur affichée
+}
+// Unité indiquée dans la trame elle-même (détectée en calibrant une fois en kg et une fois en lb)
+function frameUnit(b){
+  const f = decoder?.unitFlag;
+  if (!f || b.length <= f.index) return null;
+  return b[f.index] === f.lb ? "lb" : b[f.index] === f.kg ? "kg" : null;
+}
+function detectUnitFlag(c){
+  if (c.type !== "int" || c.mode !== "disp") return null;
+  const L = labels.filter(l => l.uuid === c.charUuid).map(l => ({...l, bytes: fromHex(l.hex)}));
+  const lbs = L.filter(l => l.unit === "lb"), kgs = L.filter(l => l.unit === "kg");
+  if (!lbs.length || !kgs.length) return null;
+  const n = Math.min(...L.map(l => l.bytes.length));
+  for (let i = 0; i < n; i++) {
+    if (i >= c.offset && i < c.offset + c.len) continue;
+    const a = new Set(lbs.map(l => l.bytes[i])), k = new Set(kgs.map(l => l.bytes[i]));
+    if (a.size === 1 && k.size === 1 && [...a][0] !== [...k][0]) return {index: i, lb: [...a][0], kg: [...k][0]};
+  }
+  return null;
 }
 function describe(c){
-  if (c.type === "ascii") return "Texte ASCII contenant le nombre";
-  return `Octets ${c.offset}–${c.offset + c.len - 1}, ${c.len * 8} bits ${c.le ? "petit-boutiste" : "gros-boutiste"}${c.signed ? " signé" : ""}${c.div > 1 ? ", ÷ " + c.div : ""}`;
+  const m = c.mode === "disp" ? " — valeur dans l'unité affichée" : " — valeur toujours en kg";
+  if (c.type === "ascii") return "Texte ASCII contenant le nombre" + m;
+  return `Octets ${c.offset}–${c.offset + c.len - 1}, ${c.len * 8} bits ${c.le ? "petit-boutiste" : "gros-boutiste"}${c.div > 1 ? ", ÷ " + c.div : ""}${m}`;
 }
-const tol = () => 0.06;
 function findCandidates(){
   if (!labels.length) return [];
   const uuid = labels[labels.length - 1].uuid;
   const L = labels.filter(l => l.uuid === uuid).map(l => ({...l, bytes: fromHex(l.hex)}));
   const minLen = Math.min(...L.map(l => l.bytes.length));
-  const fits = c => L.every(l => { const v = decodeWith(c, uuid, l.bytes); return v !== null && Math.abs(v - l.kg) <= tol(); });
-  const out = [], ascii = {charUuid: uuid, type: "ascii"};
-  if (fits(ascii)) out.push(ascii);
-  for (const len of [2, 3, 4])
-    for (let off = 0; off + len <= minLen; off++)
-      for (const le of [false, true])
-        for (const div of [10, 100, 1000, 200, 20, 1]) {
-          const c = {charUuid: uuid, type: "int", offset: off, len, le, signed: false, div};
-          if (fits(c)) out.push(c);
-        }
+  const fits = c => L.every(l => {
+    const v = decodeWith(c, uuid, l.bytes); if (v === null) return false;
+    const target = c.mode === "disp" ? l.val : toKgFrom(l.val, l.unit);
+    return Math.abs(v - target) <= (l.unit === "lb" ? 0.12 : 0.06);
+  });
+  const out = [];
+  for (const mode of ["disp", "kg"]) {
+    const ascii = {charUuid: uuid, type: "ascii", mode};
+    if (fits(ascii)) out.push(ascii);
+    for (const len of [2, 3, 4])
+      for (let off = 0; off + len <= minLen; off++)
+        for (const le of [false, true])
+          for (const div of [10, 100, 1000, 200, 20, 1]) {
+            const c = {charUuid: uuid, type: "int", offset: off, len, le, signed: false, div, mode};
+            if (fits(c)) out.push(c);
+          }
+  }
   return out;
 }
-function addLabel(kg){
+function applyDecoder(c){
+  decoder = {...c}; const f = detectUnitFlag(decoder); if (f) decoder.unitFlag = f;
+  store.set("decoder", decoder);
+}
+function addLabel(val){
   if (!lastFrame) return toast("Aucune donnée reçue de la balance pour l'instant.");
-  labels.push({uuid: lastFrame.uuid, hex: toHex(lastFrame.bytes), kg});
+  labels.push({uuid: lastFrame.uuid, hex: toHex(lastFrame.bytes), val, unit: scaleUnit});
   store.set("labels", labels);
   const c = findCandidates();
-  if (c.length && (!decoder || !c.some(x => JSON.stringify(x) === JSON.stringify(decoder)))) {
-    decoder = c[0]; store.set("decoder", decoder);
+  if (c.length && (!decoder || !c.some(x => sameDec(x, decoder)))) {
+    applyDecoder(c[0]);
     toast(labels.length < 2 ? "Décodage trouvé ✓ — confirme-le avec une 2e pesée d'un poids différent" : "Décodage confirmé ✓");
-    const v = decode(lastFrame.uuid, lastFrame.bytes); if (v !== null) onWeight(v);
-  } else if (!c.length) toast("Aucune correspondance. Vérifie le poids saisi (en kg).");
-  else toast("Décodage confirmé ✓");
+  } else if (!c.length) toast(`Aucune correspondance. Vérifie le poids saisi et que le bouton kg/lb correspond à l'écran de la balance.`);
+  else { applyDecoder(c.find(x => sameDec(x, decoder))); toast("Décodage confirmé ✓"); }
+  const v = decoder ? decode(lastFrame.uuid, lastFrame.bytes) : null; if (v !== null) onWeight(v);
   renderDecoder(); showWeight();
+}
+
+// Bouton kg / lb : unité de la balance + affichage du profil actif (+ commande à la balance si connue)
+async function setScaleUnit(u, send = true){
+  scaleUnit = u; store.set("scaleUnit", u);
+  const p = active(); p.unit = u; saveAll();
+  renderTop(); renderHome(); showWeight();
+  if ($("tab-chart").classList.contains("on")) renderChart();
+  if (!send) return;
+  const cmd = (unitCmd[u] || "").trim();
+  if (cmd && device?.gatt?.connected) { await writeCmd(unitCmd.uuid || $("ucChar").value, cmd); toast(`Commande « ${u} » envoyée à la balance`); }
+  else if (cmd) toast(`Unité ${u} choisie. Connecte la balance pour lui envoyer la commande.`);
+  else toast(`L'appli lit et affiche maintenant en ${u}. La commande pour changer l'écran de la balance n'est pas encore connue.`);
 }
 function renderDecoder(){
   $("decoderState").innerHTML = decoder ? `<span class="ok">Décodage actif :</span> ${esc(describe(decoder))} (caractéristique ${esc(shortUuid(decoder.charUuid))})`
     : `<span class="bad">Décodage pas encore réglé.</span>`;
   $("calibState").textContent = labels.length ? `${labels.length} poids associé(s). ${decoder ? "Décodage actif." : ""}` : "";
-  $("labels").innerHTML = labels.map((l, i) => `<li><span class="t"><b>${nf(l.kg, 1)} kg</b> <span class="mono">${esc(l.hex)}</span></span>`
+  $("unitDetect").innerHTML = decoder?.unitFlag ? `<span class="ok">Unité lue dans les trames</span> (octet ${decoder.unitFlag.index}) : le bouton kg/lb se met à jour tout seul.`
+    : decoder?.mode === "disp" ? "La balance envoie la valeur affichée : le bouton kg/lb doit correspondre à son écran." : "";
+  $("labels").innerHTML = labels.map((l, i) => `<li><span class="t"><b>${nf(l.val, 1)} ${l.unit}</b> <span class="mono">${esc(l.hex)}</span></span>`
     + `<button class="del" data-dellabel="${i}">${icon("x")}</button></li>`).join("");
   const cands = findCandidates(), lf = lastFrame;
   $("candidates").innerHTML = !labels.length ? `<li class="empty">Associe au moins un poids.</li>`
     : !cands.length ? `<li class="empty bad">Aucune interprétation ne colle à tous les poids.</li>`
     : cands.slice(0, 12).map((c, i) => {
-        const now = lf ? decodeWith(c, lf.uuid, lf.bytes) : null, on = JSON.stringify(decoder) === JSON.stringify(c);
-        return `<li><span class="t">${esc(describe(c))}${now !== null ? `<small>→ ${nf(now, 2)} kg maintenant</small>` : ""}</span>`
+        const now = lf ? decodeWith(c, lf.uuid, lf.bytes) : null, on = sameDec(decoder, c);
+        return `<li><span class="t">${esc(describe(c))}${now !== null ? `<small>→ ${nf(now, 2)} maintenant</small>` : ""}</span>`
           + (on ? `<span class="ok">utilisée</span>` : `<button class="btn mini" data-cand="${i}">Utiliser</button>`) + `</li>`;
       }).join("");
   $("candidates")._cands = cands;
@@ -503,6 +559,8 @@ function onFrame(uuid, b){
   lastFrame = {uuid, bytes: b};
   const hex = toHex(b), a = asciiOf(b);
   log(`[${shortUuid(uuid)}] ${hex}${a ? `  "${a}"` : ""}`, uuid + hex);
+  const fu = decoder ? frameUnit(b) : null;
+  if (fu && fu !== scaleUnit) setScaleUnit(fu, false);    // la balance indique elle-même son unité
   const kg = decode(uuid, b);
   if (kg !== null && Number.isFinite(kg) && kg >= 0 && kg < 300) onWeight(kg);
   else showWeight();
@@ -552,6 +610,8 @@ function renderChars(){
   const w = chars.filter(({c}) => c.properties.write || c.properties.writeWithoutResponse);
   $("writeChar").innerHTML = w.map(({c}) => `<option value="${c.uuid}">${esc(shortUuid(c.uuid))}</option>`).join("") || `<option value="">Aucune caractéristique inscriptible</option>`;
   $("btnWrite").disabled = !w.length;
+  $("ucChar").innerHTML = $("writeChar").innerHTML;
+  if (unitCmd.uuid) $("ucChar").value = unitCmd.uuid;
   const init = store.get("initCmd", null);
   if (init) { $("writeChar").value = init.uuid; $("writeHex").value = init.hex; $("sendOnConnect").checked = true; }
 }
@@ -655,7 +715,7 @@ $("btnDelProfile").onclick = () => {
   editingId = activeId; saveAll(); renderTop(); renderProfiles();
 };
 
-const BACKUP_KEYS = ["profiles", "active", "weights", "decoder", "labels", "initCmd", "extraUuid"];
+const BACKUP_KEYS = ["profiles", "active", "weights", "decoder", "labels", "initCmd", "extraUuid", "scaleUnit", "unitCmd"];
 $("btnBackup").onclick = () => {
   const data = {app: "myscale", version: 1, date: new Date().toISOString()};
   for (const k of BACKUP_KEYS) data[k] = store.get(k, null);
@@ -678,8 +738,21 @@ $("btnLabel").onclick = () => { const kg = num($("knownWeight").value); if (kg =
 $("labels").onclick = e => { const i = e.target.closest("[data-dellabel]")?.dataset.dellabel; if (i === undefined) return; labels.splice(+i, 1); store.set("labels", labels); renderDecoder(); };
 $("candidates").onclick = e => {
   const i = e.target.dataset.cand; if (i === undefined) return;
-  decoder = $("candidates")._cands[+i]; store.set("decoder", decoder); renderDecoder(); showWeight();
+  applyDecoder($("candidates")._cands[+i]); renderDecoder(); showWeight();
 };
+$("unitSeg").onclick = e => { const u = e.target.dataset.u; if (u) setScaleUnit(u); };
+const saveUnitCmd = () => { unitCmd = {uuid: $("ucChar").value, kg: $("ucKg").value.trim(), lb: $("ucLb").value.trim()}; store.set("unitCmd", unitCmd); };
+$("ucKg").value = unitCmd.kg || ""; $("ucLb").value = unitCmd.lb || "";
+["ucChar", "ucKg", "ucLb"].forEach(id => $(id).onchange = saveUnitCmd);
+const testUnit = u => {
+  saveUnitCmd();
+  if (!device?.gatt?.connected) return toast("Allume et connecte la balance d'abord.");
+  if (!unitCmd[u]) return toast("Saisis d'abord la commande en hexadécimal.");
+  writeCmd(unitCmd.uuid, unitCmd[u]).then(() => toast(`Commande envoyée : regarde si la balance affiche ${u}`));
+};
+$("ucTestKg").onclick = () => testUnit("kg");
+$("ucTestLb").onclick = () => testUnit("lb");
+$("unitSetup").ontoggle = () => { if ($("unitSetup").open) renderDecoder(); };
 $("btnResetDecoder").onclick = () => {
   if (!confirm("Oublier le décodage et les poids associés ?")) return;
   decoder = null; labels = []; store.set("decoder", null); store.set("labels", []); current = null; renderDecoder(); showWeight();
@@ -695,7 +768,8 @@ $("btnClearLog").onclick = () => { logLines.length = 0; lastLogKey = null; $("lo
 $("btnCopyLog").onclick = async () => {
   const report = ["Appareil : " + (device?.name || store.get("deviceName", "?")),
     "Caractéristiques :", ...chars.map(({svc, c}) => `  ${svc} › ${c.uuid} [${["read", "write", "writeWithoutResponse", "notify", "indicate"].filter(k => c.properties[k]).join(",")}]`),
-    "Poids associés :", ...labels.map(l => `  ${l.kg} kg  [${shortUuid(l.uuid)}] ${l.hex}`),
+    "Unité de la balance : " + scaleUnit,
+    "Poids associés :", ...labels.map(l => `  ${l.val} ${l.unit}  [${shortUuid(l.uuid)}] ${l.hex}`),
     "Décodage : " + (decoder ? describe(decoder) : "aucun"), "Journal :", ...logLines.map(l => "  " + l.text)].join("\n");
   try { await navigator.clipboard.writeText(report); toast("Journal copié ✓"); } catch { prompt("Copie ce texte :", report); }
 };
