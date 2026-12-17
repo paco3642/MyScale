@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#3949c7">
+<meta name="description" content="Suivi du poids et de l'IMC pour le pèse-personne Bewell BW-SC3">
+<title>MyScale</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v9H4v-9Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 20v-5h4v5" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 18 9 12l4 3 7-8" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 21h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M16 4.8a3.3 3.3 0 0 1 0 6.4M18 14.8c1.7.8 2.9 2.6 3.5 5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button id="btnProfile" class="profchip" aria-label="Changer de profil"><span class="avatar" id="topAvatar"></span><span id="topName"></span></button>
+  <button id="btnConnect" class="pill" aria-live="polite"><span class="dot"></span><span id="status" class="lbl">Connecter</span></button>
+</header>
+
+<main>
+
+<!-- ================= PESÉE ================= -->
+<section class="tab on" id="tab-home">
+  <div class="hero">
+    <div class="hero-top">
+      <span id="stableBadge" class="badge" hidden></span>
+      <span class="badge" id="unitBadge"></span>
+    </div>
+    <div class="hero-weight"><span id="weight">--</span><small id="weightUnit">kg</small></div>
+    <div id="weightSub" class="hero-sub">Connecte la balance puis monte dessus</div>
+  </div>
+
+  <div id="calibCard" class="card calib" hidden>
+    <h2>Calibrage nécessaire</h2>
+    <p class="hint">La balance envoie des données, mais l'appli ne sait pas encore où se trouve le poids. Monte sur la balance, attends que les chiffres se figent, puis indique le poids affiché.</p>
+    <div class="row form"><input id="calibWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché (kg)"><button id="btnCalib" class="btn">Associer</button></div>
+    <p class="hint" id="calibState"></p>
+  </div>
+
+  <div id="pendingCard" class="card pending" hidden></div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="k">IMC</div><div class="v" id="kBmi">—</div><div class="s" id="kBmiLbl"></div></div>
+    <div class="kpi"><div class="k">Besoin estimé</div><div class="v" id="kKcal">—</div><div class="s" id="kKcalLbl">kcal / jour</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Indice de masse corporelle</h2><span id="bmiStatus" class="status"></span></div>
+    <div id="bmiGauge"></div>
+    <p class="hint" id="bmiHint"></p>
+  </div>
+
+  <div class="card" id="goalCard">
+    <div class="card-head"><h2>Objectif</h2><span id="goalPct" class="kcal-tag"></span></div>
+    <div id="goalBody"></div>
+  </div>
+
+  <div class="card" id="nutriCard" hidden>
+    <div class="card-head"><h2>Avec MyNutriScale</h2></div>
+    <div id="nutriBody"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>Dernières pesées</h2><button id="btnManual" class="btn mini ghost">+ Saisir à la main</button></div>
+    <div id="manualForm" class="panel" hidden>
+      <div class="grid2 form">
+        <div><label for="mWeight">Poids</label><input id="mWeight" type="number" step="0.1" inputmode="decimal"></div>
+        <div><label for="mDate">Date</label><input id="mDate" type="datetime-local"></div>
+      </div>
+      <div class="actions"><button id="btnManualSave" class="btn">Enregistrer</button><button id="btnManualCancel" class="btn ghost">Annuler</button></div>
+    </div>
+    <ul id="lastList" class="list"></ul>
+  </div>
+</section>
+
+<!-- ================= COURBE ================= -->
+<section class="tab" id="tab-chart">
+  <div class="card">
+    <div class="card-head">
+      <h2>Évolution du poids</h2>
+      <div class="seg small" id="period">
+        <button data-p="7">Sem.</button><button data-p="30" class="on">Mois</button><button data-p="365">An</button><button data-p="0">Tout</button>
+      </div>
+    </div>
+    <div class="chartWrap" id="chartWrap"></div>
+    <p class="hint" id="chartNote"></p>
+  </div>
+  <div class="kpis" id="periodKpis"></div>
+  <div class="card">
+    <div class="card-head"><h2>Historique</h2></div>
+    <ul id="histList" class="list"></ul>
+  </div>
+  <div class="card">
+    <h2>Partager avec un professionnel de santé</h2>
+    <p class="hint">Exporte la courbe et les pesées de la période choisie. Le PDF peut ensuite être joint à un e-mail.</p>
+    <div class="actions">
+      <button id="btnPrint" class="btn">Rapport PDF / impression</button>
+      <button id="btnCsv" class="btn ghost">Tableau CSV</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================= PROFILS ================= -->
+<section class="tab" id="tab-profiles">
+  <div class="card">
+    <div class="card-head"><h2>Profils du foyer</h2><button id="btnAddProfile" class="btn mini">+ Ajouter</button></div>
+    <ul id="profList" class="list proflist"></ul>
+    <p class="hint">Jusqu'à 10 profils. Touche un profil pour le rendre actif : les prochaines pesées lui seront attribuées.</p>
+  </div>
+
+  <div class="card" id="profEdit">
+    <h2 id="profEditTitle">Profil</h2>
+    <div class="form">
+      <label for="fName">Prénom</label><input id="fName" maxlength="24">
+      <label>Couleur</label><div class="colors" id="fColors"></div>
+    </div>
+    <div class="grid2 form" style="margin-top:6px">
+      <div><label for="fSex">Sexe</label><select id="fSex"><option value="f">Femme</option><option value="m">Homme</option></select></div>
+      <div><label for="fBirth">Année de naissance</label><input id="fBirth" type="number" inputmode="numeric" placeholder="ex. 1985"></div>
+      <div><label for="fHeight">Taille (cm)</label><input id="fHeight" type="number" inputmode="numeric"></div>
+      <div><label for="fUnit">Unité</label><select id="fUnit"><option value="kg">kg</option><option value="lb">lb (livres)</option></select></div>
+      <div><label for="fTarget">Poids cible</label><input id="fTarget" type="number" step="0.1" inputmode="decimal"></div>
+      <div><label for="fPal">Activité</label>
+        <select id="fPal">
+          <option value="1.2">Sédentaire</option><option value="1.375">Légère</option><option value="1.55">Modérée</option>
+          <option value="1.725">Active</option><option value="1.9">Très active</option>
+        </select></div>
+    </div>
+    <label class="check"><input type="checkbox" id="fLinkNutri"> Profil utilisé dans MyNutriScale (son poids y est mis à jour)</label>
+    <div class="actions">
+      <button id="btnSaveProfile" class="btn">Enregistrer</button>
+      <button id="btnDelProfile" class="btn ghost">Supprimer ce profil</button>
+    </div>
+  </div>
+</section>
+
+<!-- ================= RÉGLAGES ================= -->
+<section class="tab" id="tab-settings">
+  <div class="card">
+    <h2>Bonnes pratiques</h2>
+    <ul class="list tips">
+      <li><b>Toujours au même moment :</b> idéalement le matin, à jeun, après être passé aux toilettes.</li>
+      <li><b>Sol dur et plat :</b> évite tapis et moquette, qui faussent les capteurs.</li>
+      <li><b>Après un déplacement :</b> appuie légèrement du pied pour afficher 0.0, laisse la balance s'éteindre, puis pèse-toi.</li>
+      <li><b>Immobile, pieds à plat,</b> jusqu'à ce que les chiffres se figent.</li>
+      <li><b>Problème de connexion :</b> vérifie qu'aucun autre téléphone n'est connecté à la balance et que les piles ne sont pas faibles (« Lo » à l'écran).</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>Sauvegarde</h2>
+    <p class="hint">Tes données restent sur ce téléphone, dans le navigateur. Fais une sauvegarde de temps en temps.</p>
+    <div class="actions">
+      <button id="btnBackup" class="btn ghost">Exporter mes données</button>
+      <button id="btnRestore" class="btn ghost">Importer une sauvegarde</button>
+      <input id="restoreFile" type="file" accept=".json,application/json" hidden>
+    </div>
+  </div>
+
+  <details class="card" id="setup">
+    <summary>Balance : réglage du décodage</summary>
+    <p id="decoderState" class="hint"></p>
+    <p class="hint">Monte sur la balance, attends que les chiffres se figent, saisis le poids affiché en kg, puis associe-le. Recommence avec un poids différent (par exemple en tenant un sac, ou une autre personne).</p>
+    <div class="row form">
+      <input id="knownWeight" type="number" step="0.1" inputmode="decimal" placeholder="Poids affiché (kg)">
+      <button id="btnLabel" class="btn" disabled>Associer</button>
+    </div>
+    <ul id="labels" class="list"></ul>
+    <h3>Interprétations possibles</h3>
+    <ul id="candidates" class="list"></ul>
+    <div class="actions"><button id="btnResetDecoder" class="btn ghost">Réinitialiser le décodage</button></div>
+  </details>
+
+  <details class="card">
+    <summary>Balance : données brutes Bluetooth</summary>
+    <h3>Services et caractéristiques</h3>
+    <ul id="chars" class="list mono"></ul>
+    <div class="form">
+      <label for="extraUuid">UUID de services supplémentaires (séparés par des virgules)</label>
+      <input id="extraUuid" placeholder="ex. ffe0, 0000ffe0-0000-1000-8000-00805f9b34fb">
+      <label class="check" style="margin-top:10px"><input type="checkbox" id="showAll"> Afficher tous les appareils Bluetooth lors de la connexion</label>
+      <label for="writeChar">Envoyer une commande (hexadécimal)</label>
+      <select id="writeChar"></select>
+    </div>
+    <div class="row form">
+      <input id="writeHex" placeholder="ex. AC 02 FF">
+      <button id="btnWrite" class="btn" disabled>Envoyer</button>
+    </div>
+    <label class="check"><input type="checkbox" id="sendOnConnect"> Envoyer cette commande à chaque connexion</label>
+    <h3>Journal</h3>
+    <pre id="log" class="mono"></pre>
+    <div class="actions">
+      <button id="btnCopyLog" class="btn ghost">Copier le journal</button>
+      <button id="btnClearLog" class="btn ghost">Vider</button>
+    </div>
+  </details>
+
+  <p class="credits">IMC et seuils selon l'Organisation mondiale de la santé. Besoins caloriques estimés avec la formule de Mifflin-St Jeor. Ces indications ne remplacent pas l'avis d'un professionnel de santé.</p>
+</section>
+</main>
+
+<nav class="tabbar">
+  <button data-tab="home" class="on"><svg><use href="#i-home"/></svg>Pesée</button>
+  <button data-tab="chart"><svg><use href="#i-chart"/></svg>Courbe</button>
+  <button data-tab="profiles"><svg><use href="#i-users"/></svg>Profils</button>
+  <button data-tab="settings"><svg><use href="#i-gear"/></svg>Réglages</button>
+</nav>
+<div id="toast" role="status"></div>
+<div id="printArea"></div>
+
+<script src="app.js" defer></script>
+</body>
+</html>
