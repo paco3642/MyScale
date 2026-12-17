@@ -1,6 +1,6 @@
 // Service worker : ouverture instantanée et fonctionnement hors connexion.
 // « stale-while-revalidate » : copie en cache servie tout de suite, mise à jour en arrière-plan.
-const CACHE = "myscale-v1";
+const CACHE = "myscale-v2";
 const FILES = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icon.svg", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", e => {
