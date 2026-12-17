@@ -185,20 +185,20 @@
     <div class="actions"><button id="btnResetDecoder" class="btn ghost">Réinitialiser le décodage</button></div>
   </details>
 
-  <details class="card" id="unitSetup">
-    <summary>Balance : commandes d'unité (kg / lb)</summary>
-    <p class="hint">Le bouton kg/lb change toujours l'affichage de l'appli et la façon de lire le poids. Pour que l'<b>écran de la balance</b> change aussi, l'appli doit lui envoyer la commande Bluetooth de l'application d'origine. Elle n'est pas publiée : si tu la trouves, saisis-la ici.</p>
-    <p class="hint" id="unitDetect"></p>
+  <div class="card" id="unitSetup">
+    <h2>Balance : unité de l'écran (kg / lb)</h2>
+    <p class="hint">Comme l'application d'origine, l'appli envoie l'unité à la balance à chaque connexion et quand tu touches le bouton kg/lb. La balance exige pour cela sa propre <b>adresse Bluetooth</b>, que le navigateur ne peut pas lire tout seul : saisis-la une fois ici.</p>
     <div class="form">
-      <label for="ucChar">Caractéristique d'écriture</label>
-      <select id="ucChar"></select>
-      <label for="ucKg">Commande « passer en kg » (hexadécimal)</label>
-      <div class="row" style="margin:0"><input id="ucKg" placeholder="inconnue"><button id="ucTestKg" class="btn mini ghost">Tester</button></div>
-      <label for="ucLb">Commande « passer en lb » (hexadécimal)</label>
-      <div class="row" style="margin:0"><input id="ucLb" placeholder="inconnue"><button id="ucTestLb" class="btn mini ghost">Tester</button></div>
+      <label for="scaleMac">Adresse Bluetooth (MAC) de la balance</label>
+      <input id="scaleMac" placeholder="ex. 88:C2:55:12:34:56" autocapitalize="characters" spellcheck="false">
     </div>
-    <p class="hint">« Tester » envoie la commande si la balance est allumée et connectée : regarde si son écran change d'unité.</p>
-  </details>
+    <p class="hint">Pour la trouver : ouvre <b>nRF Connect</b>, lance un scan en montant sur la balance, et recopie l'adresse affichée sous le nom <b>BW-SC3…</b> (six paires de caractères séparées par « : »).</p>
+    <p class="hint" id="unitDetect"></p>
+    <div class="actions">
+      <button id="ucTestKg" class="btn mini ghost">Passer la balance en kg</button>
+      <button id="ucTestLb" class="btn mini ghost">Passer la balance en lb</button>
+    </div>
+  </div>
 
   <details class="card">
     <summary>Balance : données brutes Bluetooth</summary>
